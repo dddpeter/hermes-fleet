@@ -22,9 +22,6 @@ const TOKEN_FILE = join(PID_DIR, '.token')
 const LOGIN_LOCK_FILE = join(WEB_UI_HOME, '.login-lock.json')
 const WEB_UI_DB_FILE = join(WEB_UI_HOME, 'hermes-web-ui.db')
 const DEFAULT_PORT = 8648
-const PREVIEW_BACKEND_PORT = 8650
-const PREVIEW_FRONTEND_PORT = 8651
-const PREVIEW_AGENT_BRIDGE_PORT = 18650
 const DEFAULT_USERNAME = 'admin'
 const DEFAULT_PASSWORD = '123456'
 const DEFAULT_RESTART_GRACE_MS = 5000
@@ -88,31 +85,12 @@ function getNodeBinDir() {
   return dirname(process.execPath)
 }
 
-function getNpmBin() {
-  return join(getNodeBinDir(), process.platform === 'win32' ? 'npm.cmd' : 'npm')
-}
-
 function getCurrentNodeEnv() {
   return {
     ...process.env,
     PATH: [getNodeBinDir(), process.env.PATH].filter(Boolean).join(delimiter),
     npm_node_execpath: process.execPath,
   }
-}
-
-function getGlobalPrefix() {
-  return execFileSync(getNpmBin(), ['prefix', '-g'], {
-    encoding: 'utf-8',
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: getCurrentNodeEnv(),
-  }).trim()
-}
-
-function getGlobalCliBin() {
-  const prefix = getGlobalPrefix()
-  return process.platform === 'win32'
-    ? join(prefix, 'hermes-web-ui.cmd')
-    : join(prefix, 'bin', 'hermes-web-ui')
 }
 
 function getWindowsShell() {
@@ -131,20 +109,6 @@ function getWindowsShell() {
 
 function quoteForWindowsCommand(value) {
   return `"${value.replace(/"/g, '""')}"`
-}
-
-function spawnCli(command, args, options) {
-  if (process.platform === 'win32') {
-    const lowerCommand = String(command).toLowerCase()
-    if (!lowerCommand.endsWith('.cmd') && !lowerCommand.endsWith('.bat')) {
-      return spawn(command, args, options)
-    }
-
-    const commandLine = `${quoteForWindowsCommand(command)} ${args.map(arg => String(arg)).join(' ')}`
-    return spawn(getWindowsShell(), ['/d', '/s', '/c', commandLine], options)
-  }
-
-  return spawn(command, args, options)
 }
 
 function getPortFromArgs() {
@@ -175,17 +139,6 @@ function getRunningPort() {
   } catch {}
 
   return null
-}
-
-function getUpdatePort() {
-  const argPort = getPortFromArgs()
-  if (argPort !== null) return argPort
-
-  const runningPort = getRunningPort()
-  if (runningPort !== null) return runningPort
-
-  if (process.env.PORT && !isNaN(process.env.PORT)) return parseInt(process.env.PORT)
-  return DEFAULT_PORT
 }
 
 function getPort() {
@@ -303,37 +256,6 @@ function killListeningPids(port, pids = getListeningPids(port)) {
       execSync(`kill -9 ${pids.join(' ')}`, { encoding: 'utf-8' })
     }
   } catch {}
-}
-
-function stopPreviewRuntimeFromCli() {
-  const previewPorts = [
-    PREVIEW_BACKEND_PORT,
-    PREVIEW_FRONTEND_PORT,
-    ...(process.platform === 'win32' ? [PREVIEW_AGENT_BRIDGE_PORT] : []),
-  ]
-  const pids = [...new Set(previewPorts.flatMap(port => getListeningPids(port)))]
-  if (!pids.length) return 0
-
-  console.log(`  ⏹ Stopping preview runtime (PID(s): ${pids.join(' ')})...`)
-  for (const pid of pids) {
-    try {
-      if (process.platform === 'win32') {
-        execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-      } else {
-        execSync(`kill -TERM -${pid}`, { stdio: 'ignore' })
-      }
-    } catch {
-      try {
-        if (process.platform === 'win32') {
-          execFileSync('taskkill.exe', ['/PID', String(pid), '/F'], { stdio: 'ignore', windowsHide: true })
-        } else {
-          execSync(`kill -9 ${pid}`, { stdio: 'ignore' })
-        }
-      } catch {}
-    }
-  }
-
-  return pids.length
 }
 
 function recoverPidFromPort() {
@@ -502,7 +424,6 @@ function startDaemon(port) {
 
 function stopDaemon(options = {}) {
   const { restart = false } = options
-  const stoppedPreviewPids = stopPreviewRuntimeFromCli()
   let pidFromFile = readPidFile()
   let cleanedStalePid = false
   if (pidFromFile && !isRunning(pidFromFile)) {
@@ -717,10 +638,6 @@ Options:
     case 'reset-default-login':
       await resetDefaultLogin()
       break
-    case 'update':
-    case 'upgrade':
-      doUpdate()
-      break
     default:
       ensureNativeModules()
       const port = !isNaN(command) ? parseInt(command) : DEFAULT_PORT
@@ -744,61 +661,6 @@ Options:
       process.on('SIGTERM', () => child.kill('SIGTERM'))
       process.on('SIGINT', () => child.kill('SIGINT'))
   }
-}
-
-function doUpdate() {
-  console.log('  ⬆ Updating hermes-web-ui...')
-
-  const npm = getNpmBin()
-  try {
-    console.log('  🧹 Cleaning npm cache...')
-    execFileSync(npm, ['cache', 'clean', '--force'], {
-      stdio: 'inherit',
-      env: getCurrentNodeEnv(),
-    })
-  } catch (err) {
-    console.log(`  ⚠ Failed to clean npm cache, continuing update: ${err?.message || err}`)
-  }
-
-  runUpdateInstall(npm)
-}
-
-function runUpdateInstall(npm) {
-  const child = spawnCli(npm, ['install', '-g', 'hermes-web-ui@latest'], {
-    stdio: 'inherit',
-    windowsHide: true,
-    env: getCurrentNodeEnv(),
-  })
-
-  child.on('error', (err) => {
-    console.log(`  ✗ Update failed: ${err.message}`)
-    process.exit(1)
-  })
-
-  child.on('exit', (code) => {
-    if (code === 0) {
-      console.log('  ✓ Update complete, restarting...')
-      const cli = getGlobalCliBin()
-      if (!existsSync(cli)) {
-        console.log(`  ✗ Updated CLI not found: ${cli}`)
-        process.exit(1)
-      }
-
-      const restart = spawnCli(cli, getRestartArgs(getUpdatePort()), {
-        stdio: 'inherit',
-        windowsHide: true,
-        env: getCurrentNodeEnv(),
-      })
-      restart.on('error', (err) => {
-        console.log(`  ✗ Restart failed: ${err.message}`)
-        process.exit(1)
-      })
-      restart.on('exit', (restartCode) => process.exit(restartCode ?? 1))
-    } else {
-      console.log('  ✗ Update failed')
-      process.exit(code ?? 1)
-    }
-  })
 }
 
 if (process.argv[1] && realpathSync(resolve(process.argv[1])) === __filename) {
