@@ -402,30 +402,33 @@ async function handleDispatch() {
   flex-wrap: wrap;
 }
 
+// 看板状态配色：灰阶为主，仅流转关键态用主题语义色，贴合 Pure Ink 主题
 .stat-chip,
 .column-header,
 .task-list {
-  --kanban-status-color: #64748b;
+  --kanban-status-color: var(--text-secondary);
 
+  // 灰阶三档：浅（分拣/归档）、中（待办/已排/待审）、深（排队/合计）
   &.triage,
-  &.status-triage { --kanban-status-color: #94a3b8; }
-  &.todo,
-  &.status-todo { --kanban-status-color: #38bdf8; }
-  &.scheduled,
-  &.status-scheduled { --kanban-status-color: #06b6d4; }
-  &.ready,
-  &.status-ready { --kanban-status-color: #f59e0b; }
-  &.running,
-  &.status-running { --kanban-status-color: #8b5cf6; }
-  &.blocked,
-  &.status-blocked { --kanban-status-color: #ef4444; }
-  &.review,
-  &.status-review { --kanban-status-color: #ec4899; }
-  &.done,
-  &.status-done { --kanban-status-color: #22c55e; }
+  &.status-triage,
   &.archived,
-  &.status-archived { --kanban-status-color: #64748b; }
-  &.total { --kanban-status-color: #e2e8f0; }
+  &.status-archived { --kanban-status-color: var(--accent-muted); }
+  &.todo,
+  &.status-todo,
+  &.scheduled,
+  &.status-scheduled,
+  &.review,
+  &.status-review { --kanban-status-color: var(--text-secondary); }
+  &.ready,
+  &.status-ready { --kanban-status-color: var(--text-primary); }
+  // 语义色：运行中 / 阻塞 / 完成
+  &.running,
+  &.status-running { --kanban-status-color: var(--accent-info); }
+  &.blocked,
+  &.status-blocked { --kanban-status-color: var(--error); }
+  &.done,
+  &.status-done { --kanban-status-color: var(--success); }
+  &.total { --kanban-status-color: var(--text-primary); }
 }
 
 .stat-chip {
@@ -484,21 +487,26 @@ async function handleDispatch() {
   font-weight: 600;
 }
 
+// 灰阶状态空心圆点，语义色状态实心，去发光
 .status-dot {
   width: 8px;
   height: 8px;
   border-radius: 999px;
-  background: var(--kanban-status-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--kanban-status-color) 18%, transparent);
+  border: 1.5px solid var(--kanban-status-color);
+  background: transparent;
   flex-shrink: 0;
+}
+
+.column-header.status-running .status-dot,
+.column-header.status-blocked .status-dot,
+.column-header.status-done .status-dot {
+  background: var(--kanban-status-color);
 }
 
 .task-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-left: 2px solid var(--kanban-status-color);
-  padding-left: 10px;
 }
 
 .column-empty {

@@ -744,13 +744,13 @@ function handleNavigateTask(taskId: string) {
   font-weight: 500;
 
   &.triage {
-    background: rgba(148, 163, 184, 0.14);
-    color: #94a3b8;
+    background: rgba(var(--text-muted-rgb), 0.14);
+    color: var(--text-muted);
   }
 
   &.todo {
-    background: rgba(56, 189, 248, 0.14);
-    color: #38bdf8;
+    background: rgba(var(--accent-primary-rgb), 0.1);
+    color: $text-secondary;
   }
 
   &.ready {
@@ -759,8 +759,8 @@ function handleNavigateTask(taskId: string) {
   }
 
   &.running {
-    background: rgba(var(--accent-primary-rgb), 0.12);
-    color: $accent-primary;
+    background: rgba(var(--accent-info-rgb), 0.12);
+    color: var(--accent-info);
   }
 
   &.blocked {
@@ -774,8 +774,8 @@ function handleNavigateTask(taskId: string) {
   }
 
   &.archived {
-    background: rgba(100, 116, 139, 0.14);
-    color: #94a3b8;
+    background: rgba(var(--text-muted-rgb), 0.14);
+    color: var(--text-muted);
   }
 }
 
