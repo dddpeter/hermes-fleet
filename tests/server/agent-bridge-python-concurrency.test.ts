@@ -152,6 +152,8 @@ class FakeDb:
         self.lock = threading.Lock()
         self.messages = {}
         self.sessions = set()
+        self.next_id = 1
+        self.titles = {}
 
     def create_session(self, session_id, **kwargs):
         with self.lock:
@@ -164,11 +166,24 @@ class FakeDb:
 
     def append_message(self, session_id, role, content=None, **kwargs):
         with self.lock:
+            row_id = self.next_id
+            self.next_id += 1
             self.messages.setdefault(session_id, []).append({
+                "id": row_id,
                 "role": role,
                 "content": content,
                 **kwargs,
             })
+            return row_id
+
+    def get_session(self, session_id):
+        with self.lock:
+            return {"id": session_id, "title": self.titles.get(session_id)}
+
+    def set_session_title(self, session_id, title):
+        with self.lock:
+            self.titles[session_id] = title
+        return True
 
 class FakeDbHolder:
     error = None
@@ -1331,6 +1346,95 @@ assert [cwd for _session_id, cwd in agent_b.seen] == ["/repo/b"], agent_b.seen
 assert terminal_tool._task_env_overrides["session-a"] == {"cwd": "/repo/a"}, terminal_tool._task_env_overrides
 assert terminal_tool._task_env_overrides["session-b"] == {"cwd": "/repo/b"}, terminal_tool._task_env_overrides
 assert runtime_cwd.resolve_agent_cwd() == "", runtime_cwd.resolve_agent_cwd()
+`)
+  })
+
+  it('stages the pre-persisted user row so the turn flush does not duplicate it', () => {
+    runPython(String.raw`
+${harness}
+
+class FlushingAgent:
+    # Mimics hermes-agent: it adopts _pending_cli_user_message, then flushes the turn.
+    # Upstream skips any dict already carrying the _db_persisted marker, so a staged row
+    # that was written by the bridge is not written a second time.
+
+    MARKER = "_db_persisted"
+
+    def __init__(self, db):
+        self.db = db
+
+    def run_conversation(self, message, **kwargs):
+        staged = getattr(self, "_pending_cli_user_message", None)
+        durable = kwargs.get("persist_user_message", message)
+        if isinstance(staged, dict) and staged.get("content") == durable:
+            user_msg = staged
+            user_msg["content"] = message
+        else:
+            user_msg = {"role": "user", "content": message}
+        self.messages = [user_msg, {"role": "assistant", "content": "ok"}]
+        for msg in self.messages:
+            if msg.get(self.MARKER):
+                continue
+            self.db.append_message("stage-user", msg["role"], msg["content"])
+            msg[self.MARKER] = True
+        return {"messages": self.messages}
+
+pool, fake_db = make_pool()
+agent = FlushingAgent(fake_db)
+_session, record, thread = start_manual_run(pool, "stage-user", agent, "clean storage text")
+thread.join(timeout=5)
+
+assert record.status == "complete", record.result
+rows = fake_db.get_messages("stage-user")
+assert [(row["role"], row["content"]) for row in rows] == [
+    ("user", "clean storage text"),
+    ("assistant", "ok"),
+], rows
+assert sum(1 for row in rows if row["role"] == "user") == 1, rows
+`)
+  })
+
+  it('publishes upstream session titles through the run event stream', () => {
+    runPython(String.raw`
+${harness}
+
+pool, _fake_db = make_pool()
+class TitleAgent:
+    model = "m"
+    provider = "p"
+
+agent = TitleAgent()
+session = bridge.AgentSession(session_id="title-session", agent=agent)
+record = bridge.RunRecord(run_id="run-title", session_id="title-session")
+session.running = True
+session.current_run_id = "run-title"
+with pool._lock:
+    pool._sessions["title-session"] = session
+    pool._runs["run-title"] = record
+
+pool._install_session_title_callback(agent, "title-session")
+agent._on_session_title("为什么天空是蓝的", "derived")
+
+events = pool._runs["run-title"].events
+assert events == [{
+    "event": "session.title.updated",
+    "session_id": "title-session",
+    "title": "为什么天空是蓝的",
+    "source": "derived",
+}], events
+`)
+  })
+
+  it('reads a session title through get_session when get_session_title is gone', () => {
+    runPython(String.raw`
+${harness}
+
+pool, fake_db = make_pool()
+fake_db.set_session_title("titled", "Stored Title")
+
+assert not hasattr(fake_db, "get_session_title") or fake_db.get_session_title("titled") == "Stored Title"
+assert pool.get_session_title("titled") == {"session_id": "titled", "title": "Stored Title"}
+assert pool.get_session_title("missing") == {"session_id": "missing", "title": ""}
 `)
   })
 })

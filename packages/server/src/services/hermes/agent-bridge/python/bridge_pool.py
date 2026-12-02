@@ -72,6 +72,54 @@ def _clear_session_workspace_cwd() -> None:
     except Exception:
         pass
 
+def _db_persisted_marker() -> str:
+    """The flush marker name, resolved from where the running Hermes keeps it.
+
+    ``persistence.conversation.messages.DB_PERSISTED_MARKER_KEY`` in v0.23+, re-exported
+    through ``agent.context_compressor._DB_PERSISTED_MARKER``; older trees define
+    ``_DB_PERSISTED_MARKER`` in ``run_agent``/``session_persistence``. The literal is the same
+    string in every release, so it stays the last resort.
+    """
+    for module_name, attr in (
+        ("persistence.conversation.messages", "DB_PERSISTED_MARKER_KEY"),
+        ("agent.context_compressor", "_DB_PERSISTED_MARKER"),
+        ("agent.session_persistence", "_DB_PERSISTED_MARKER"),
+        ("run_agent", "_DB_PERSISTED_MARKER"),
+    ):
+        try:
+            module = sys.modules.get(module_name) or __import__(module_name, fromlist=[attr])
+            value = getattr(module, attr, None)
+            if isinstance(value, str) and value:
+                return value
+        except Exception:
+            continue
+    return "_db_persisted"
+
+def _durable_user_text(storage_message: Any, message: Any) -> str:
+    """The clean transcript text for this turn's user row (the bridge's pre-persist content)."""
+    persist_message = storage_message if storage_message is not None else message
+    if isinstance(persist_message, dict):
+        return str(persist_message.get("content", persist_message))
+    return str(persist_message if persist_message is not None else "")
+
+_RUN_KWARG_CACHE: dict[int, frozenset[str] | None] = {}
+
+def _accepts_run_kwarg(agent: Any, name: str) -> bool:
+    """Whether this agent's ``run_conversation`` takes ``name`` (older releases lack kwargs)."""
+    runner = getattr(agent, "run_conversation", None)
+    if not callable(runner):
+        return False
+    key = id(type(agent))
+    if key not in _RUN_KWARG_CACHE:
+        try:
+            import inspect
+
+            _RUN_KWARG_CACHE[key] = frozenset(inspect.signature(runner).parameters)
+        except (TypeError, ValueError):
+            _RUN_KWARG_CACHE[key] = None
+    params = _RUN_KWARG_CACHE.get(key)
+    return params is not None and name in params
+
 
 class SessionDbHolder:
     def __init__(self) -> None:
@@ -86,6 +134,10 @@ class SessionDbHolder:
                 return self._db_by_path[key]
             _ensure_agent_imports()
             try:
+                # ``hermes_state.SessionDB`` is the plugin-guide compat door; it is deprecated and
+                # scheduled for removal in hermes-agent v0.27.0 in favour of
+                # ``persistence_assembly.open_persistence``. The agent's ``session_db=`` contract still
+                # names the compat door, so keep using it until upstream drops it.
                 from hermes_state import SessionDB
 
                 db = SessionDB(db_path=Path(key))
@@ -248,6 +300,7 @@ class AgentPool:
                 )
                 agent.compression_enabled = False
                 self._install_compression_hook(agent, session_id)
+                self._install_session_title_callback(agent, session_id)
                 mcp_tool_names = self._mcp_tool_names(self._agent_tool_names(getattr(agent, "tools", None) or []))
 
                 session = AgentSession(
@@ -278,6 +331,89 @@ class AgentPool:
             f"[Note: model was just switched from {old_model or 'unknown'} to {new_model} "
             f"via {provider_label}. Adjust your self-identification accordingly.]"
         )
+
+    @staticmethod
+    def _session_title_from_db(db: Any, session_id: str) -> str:
+        """Read a session's stored title across the persistence interfaces Hermes has shipped.
+
+        ``hermes_state.SessionDB.get_session_title`` was dropped from the compat door when session
+        storage moved behind the storage interface; ``get_session`` still returns the session row,
+        whose ``title`` column is the same value.
+        """
+        if db is None:
+            return ""
+        getter = getattr(db, "get_session_title", None)
+        if callable(getter):
+            try:
+                return str(getter(session_id) or "").strip()
+            except Exception:
+                pass
+        get_session = getattr(db, "get_session", None)
+        if callable(get_session):
+            try:
+                row = get_session(session_id)
+            except Exception:
+                row = None
+            if isinstance(row, dict):
+                return str(row.get("title") or "").strip()
+        return ""
+
+    def _publish_fallback_session_title(
+        self,
+        session: AgentSession,
+        message: Any,
+        result: dict[str, Any],
+        profile: str | None,
+    ) -> None:
+        """Title the session for runtimes that do not title turns themselves.
+
+        Hermes 0.21.7+ titles a session at turn start and reports it through ``_on_session_title``
+        (see ``_install_session_title_callback``). Older runtimes have no such hook, so the bridge
+        titles after the first exchange instead. ``maybe_auto_title`` is a no-op once a session has
+        a title, and returns before any model call when it does not, so this stays cheap on new
+        runtimes too.
+        """
+        try:
+            from agent.title_generator import maybe_auto_title
+        except ImportError:
+            return
+        db = self._db.get_for_profile(profile)
+        if db is None:
+            return
+        if self._session_title_from_db(db, session.session_id):
+            return
+
+        def title_callback(title: Any, source: Any = None) -> None:
+            cleaned = str(title or "").strip()
+            if not cleaned:
+                return
+            self._append_event(session.session_id, {
+                "event": "session.title.updated",
+                "session_id": session.session_id,
+                "title": cleaned,
+                "source": None if source is None else str(source),
+            })
+
+        agent = session.agent
+        messages = result.get("messages")
+        try:
+            maybe_auto_title(
+                db,
+                session.session_id,
+                _title_user_message(message),
+                conversation_history=messages if isinstance(messages, list) else [],
+                failure_callback=getattr(agent, "_emit_auxiliary_failure", None),
+                main_runtime={
+                    "model": getattr(agent, "model", None),
+                    "provider": getattr(agent, "provider", None),
+                    "base_url": getattr(agent, "base_url", None),
+                    "api_key": getattr(agent, "api_key", None),
+                    "api_mode": getattr(agent, "api_mode", None),
+                },
+                title_callback=title_callback,
+            )
+        except Exception:
+            pass
 
     def _set_pending_session_model_switch(
         self,
@@ -554,6 +690,33 @@ class AgentPool:
                     self._compression_requests.pop(request_id, None)
 
         agent._compress_context = wrapped_compress_context
+
+    def _install_session_title_callback(self, agent: Any, session_id: str) -> None:
+        """Publish upstream-generated titles to this run's event stream.
+
+        Hermes Agent titles sessions itself at the start of every turn
+        (``agent/turn_context.py::_maybe_title_session_at_turn_start``) and reports the result through the
+        agent's ``_on_session_title`` hook, called as ``(title, source)``. Before this hook existed the
+        bridge had to call ``maybe_auto_title`` after the run, with the wrong positional argument shape.
+        Wiring the hook keeps the Web UI on the same title the CLI/gateway shows, including the instant
+        derived title and the model upgrade — and works on every release that has the hook.
+        """
+
+        def on_session_title(title: Any, source: Any = None) -> None:
+            cleaned = str(title or "").strip()
+            if not cleaned:
+                return
+            self._append_event(session_id, {
+                "event": "session.title.updated",
+                "session_id": session_id,
+                "title": cleaned,
+                "source": None if source is None else str(source),
+            })
+
+        try:
+            agent._on_session_title = on_session_title
+        except Exception:
+            pass
 
     def _agent_system_prompt(self, agent: Any, system_message: Any = None) -> str:
         prompt = str(getattr(agent, "_cached_system_prompt", "") or "")
@@ -999,23 +1162,47 @@ class AgentPool:
                 if messages:
                     last = messages[-1]
                     if last.get("role") == "user" and last.get("content") == user_content:
+                        self._stage_agent_user_message(session, user_content)
                         self._align_prepersist_flush_cursor(session, history_len)
                         return False
 
-            db.append_message(
+            row_id = db.append_message(
                 session_id=session.session_id,
                 role="user",
                 content=user_content,
             )
 
-            # AIAgent will build messages as conversation_history + current user.
-            # Since the current user was pre-persisted above, align the flush
-            # cursor so the normal end-of-turn flush starts at assistant/tool
-            # messages generated by this run.
+            # AIAgent builds messages as conversation_history + current user and flushes
+            # the turn at turn end. Hand it the row just written as its staged user dict
+            # (upstream's own `_pending_cli_user_message` pattern, see
+            # tui_gateway/session_workdir.py::_adopt_submit_user_row) so that flush adopts
+            # this row instead of inserting a second copy of the same user message.
+            self._stage_agent_user_message(session, user_content, row_id)
             self._align_prepersist_flush_cursor(session, history_len)
             return True
         except Exception:
             return False
+
+    def _stage_agent_user_message(self, session: AgentSession, user_content: str, row_id: Any = None) -> None:
+        """Mark the pre-persisted row durable so the turn-end flush does not write it again.
+
+        ``_db_persisted`` is the same marker upstream stamps on rows it knows are already
+        durable (``persistence.conversation.messages.DB_PERSISTED_MARKER_KEY``); the flush
+        skips a marked dict, so the DB keeps this single row.
+        """
+        staged: dict[str, Any] = {
+            "role": "user",
+            "content": user_content,
+            _db_persisted_marker(): True,
+        }
+        if isinstance(row_id, int) and row_id > 0:
+            # `_row_id` makes later rewrites address this row instead of inserting.
+            staged["_row_id"] = row_id
+        try:
+            with session.lock:
+                session.agent._pending_cli_user_message = staged
+        except Exception:
+            pass
 
     def _align_prepersist_flush_cursor(self, session: AgentSession, history_len: int) -> None:
         try:
@@ -1198,7 +1385,7 @@ class AgentPool:
                     registered_gateway_approval_session = session.session_id
                 except Exception:
                     pass
-                self._prepersist_user_message(session, message, storage_message, conversation_history, profile, source)
+                prepersisted = self._prepersist_user_message(session, message, storage_message, conversation_history, profile, source)
                 db_count_after_prepersist = self._session_db_message_count(session.session_id, profile)
                 agent_message = self._prepend_pending_model_switch_note(session, message)
                 if force_compress:
@@ -1218,6 +1405,12 @@ class AgentPool:
                     task_id=session.session_id,
                     stream_callback=stream_callback,
                 )
+                if prepersisted or getattr(session.agent, "_pending_cli_user_message", None) is not None:
+                    # Tell the turn which text is the durable transcript. With the staged row
+                    # carrying the same clean content, upstream adopts it as this turn's user
+                    # dict instead of writing a second row (``persist_user_message``).
+                    if _accepts_run_kwarg(session.agent, "persist_user_message"):
+                        kwargs["persist_user_message"] = _durable_user_text(storage_message, message)
                 if instructions:
                     kwargs["system_message"] = instructions
                 if conversation_history is not None:
@@ -1264,40 +1457,8 @@ class AgentPool:
                     or "".join(record.deltas)
                     or ""
                 ).strip()
-                title_db = self._db.get_for_profile(profile)
-                if title_db is not None and final_response and not result.get("failed") and not result.get("partial"):
-                    try:
-                        from agent.title_generator import maybe_auto_title
-
-                        def title_callback(title: str) -> None:
-                            cleaned = str(title or "").strip()
-                            if not cleaned:
-                                return
-                            with self._lock:
-                                record.events.append(_jsonable({
-                                    "event": "session.title.updated",
-                                    "session_id": session.session_id,
-                                    "title": cleaned,
-                                }))
-
-                        maybe_auto_title(
-                            title_db,
-                            session.session_id,
-                            _title_user_message(message),
-                            final_response,
-                            result.get("messages", []) if isinstance(result.get("messages"), list) else [],
-                            failure_callback=getattr(session.agent, "_emit_auxiliary_failure", None),
-                            main_runtime={
-                                "model": getattr(session.agent, "model", None),
-                                "provider": getattr(session.agent, "provider", None),
-                                "base_url": getattr(session.agent, "base_url", None),
-                                "api_key": getattr(session.agent, "api_key", None),
-                                "api_mode": getattr(session.agent, "api_mode", None),
-                            },
-                            title_callback=title_callback,
-                        )
-                    except Exception:
-                        pass
+                if final_response and not result.get("failed") and not result.get("partial"):
+                    self._publish_fallback_session_title(session, message, result, profile)
                 with session.lock:
                     if isinstance(result.get("messages"), list):
                         session.history = result["messages"]
@@ -1437,13 +1598,7 @@ class AgentPool:
         if not session_id:
             raise ValueError("session_id is required")
         db = self._db.get_for_profile(profile)
-        title = None
-        if db is not None and hasattr(db, "get_session_title"):
-            try:
-                title = db.get_session_title(session_id)
-            except Exception:
-                title = None
-        return {"session_id": session_id, "title": str(title or "")}
+        return {"session_id": session_id, "title": self._session_title_from_db(db, session_id)}
 
     def dispatch_command(self, session_id: str, command: str, profile: str | None = None) -> dict[str, Any]:
         raw = str(command or "").strip()

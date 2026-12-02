@@ -53,3 +53,4 @@ CLAUDE.md
 packages/client/src/**/*.js
 .hermes/
 hermes-web-ui-*.tgz
+.openidea/

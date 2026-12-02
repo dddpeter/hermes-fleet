@@ -71,6 +71,17 @@ interface ScannedManifest {
   requiresEnv: Array<string | Record<string, unknown>>
 }
 
+// Directory names upstream discovery never treats as plugins
+// (hermes_cli/plugins_discovery.py::is_skipped_plugin_dir): cache/dunder dirs blow up a walk,
+// and foreign-harness dirs hold another tool's manifest convention.
+const FOREIGN_HARNESS_MANIFEST_DIRS = new Set([
+  '.claude-plugin', '.codex-plugin', '.cursor-plugin', '.devin-plugin', '.kimi-plugin',
+])
+
+function isSkippedPluginDir(name: string): boolean {
+  return (name.startsWith('__') && name.endsWith('__')) || FOREIGN_HARNESS_MANIFEST_DIRS.has(name)
+}
+
 function extractError(err: unknown): string {
   const errAny = err as { message?: string; stdout?: unknown; stderr?: unknown }
   const stdout = typeof errAny?.stdout === 'string' ? errAny.stdout.trim() : ''
@@ -148,11 +159,66 @@ function parseManifestFile(
     source,
     version: manifest.version === undefined || manifest.version === null ? '' : String(manifest.version),
     description: typeof manifest.description === 'string' ? manifest.description : '',
-    author: typeof manifest.author === 'string' ? manifest.author : '',
+    // Upstream renders an author mapping as its display name (plugins_manifest._display_author).
+    author: displayAuthor(manifest.author),
     path: pluginDir,
     providesTools: coerceStringList(readManifestList(manifest, 'provides_tools', 'tools')),
     providesHooks: coerceStringList(readManifestList(manifest, 'provides_hooks', 'hooks')),
     requiresEnv: coerceEnvList(readManifestList(manifest, 'requires_env')),
+  }
+}
+
+// Agent Plugins v1 portable package name rule
+// (hermes_cli/agent_plugins.py::_PLUGIN_NAME_RE).
+const PORTABLE_PLUGIN_NAME_RE = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
+
+function displayAuthor(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
+  const name = (value as Record<string, unknown>).name
+  return typeof name === 'string' ? name : ''
+}
+
+function parsePortableManifest(
+  manifestFile: string,
+  pluginDir: string,
+  source: string,
+  prefix: string,
+  warnings: string[],
+): ScannedManifest | null {
+  let data: unknown
+  try {
+    data = JSON.parse(readFileSync(manifestFile, 'utf8').replace(/^\uFEFF/, ''))
+  } catch (exc) {
+    warnings.push(`portable manifest at ${pluginDir}: ${exc}`)
+    return null
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    warnings.push(`portable manifest at ${pluginDir}: not a JSON object; skipped`)
+    return null
+  }
+  const manifest = data as Record<string, unknown>
+  const name = typeof manifest.name === 'string' ? manifest.name.trim() : ''
+  if (!PORTABLE_PLUGIN_NAME_RE.test(name)) {
+    warnings.push(`portable manifest at ${pluginDir}: invalid plugin name ${JSON.stringify(manifest.name)}; skipped`)
+    return null
+  }
+  return {
+    // Upstream keys a category-level portable package by its directory name and a flat one by its
+    // manifest name (hermes_cli/plugins_manifest.py::portable_plugin_manifest).
+    key: prefix ? `${prefix}/${pluginDir.split(/[\\/]/).pop() || name}` : name,
+    name,
+    // plugin.json has no kind and no manifest-file kind inference; upstream defaults to standalone.
+    kind: 'standalone',
+    source,
+    version: manifest.version === undefined || manifest.version === null ? '' : String(manifest.version),
+    description: typeof manifest.description === 'string' ? manifest.description : '',
+    author: displayAuthor(manifest.author),
+    path: pluginDir,
+    // A portable package's tools come from its MCP servers, which the manifest does not enumerate.
+    providesTools: [],
+    providesHooks: [],
+    requiresEnv: [],
   }
 }
 
@@ -175,6 +241,7 @@ function scanDirectory(
   const manifests: ScannedManifest[] = []
   for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!child.isDirectory()) continue
+    if (isSkippedPluginDir(child.name)) continue
     if (depth === 0 && skipNames.has(child.name)) continue
     const childPath = join(root, child.name)
     const manifestFile = ['plugin.yaml', 'plugin.yml']
@@ -184,7 +251,10 @@ function scanDirectory(
       const manifest = parseManifestFile(manifestFile, childPath, source, prefix, warnings)
       if (manifest) manifests.push(manifest)
     } else if (existsSync(join(childPath, 'plugin.json'))) {
-      warnings.push(`portable plugin package at ${childPath}: plugin.json manifests are not enumerated; skipped`)
+      // Portable Agent Plugin packages (root plugin.json) are enumerated alongside native
+      // plugin.yaml plugins; upstream accepts them in the same discovery locations.
+      const portability = parsePortableManifest(join(childPath, 'plugin.json'), childPath, source, prefix, warnings)
+      if (portability) manifests.push(portability)
     } else if (depth < 1) {
       const subPrefix = prefix ? `${prefix}/${child.name}` : child.name
       manifests.push(...scanDirectory(childPath, source, skipNames, warnings, subPrefix, depth + 1))
