@@ -134,13 +134,13 @@ class SessionDbHolder:
                 return self._db_by_path[key]
             _ensure_agent_imports()
             try:
-                # ``hermes_state.SessionDB`` is the plugin-guide compat door; it is deprecated and
-                # scheduled for removal in hermes-agent v0.27.0 in favour of
-                # ``persistence_assembly.open_persistence``. The agent's ``session_db=`` contract still
-                # names the compat door, so keep using it until upstream drops it.
-                from hermes_state import SessionDB
+                # hermes-agent v0.23.3+ ships ``persistence_assembly``; open the profile store
+                # through it (``SessionDbAdapter``) so the store handle survives the compat door's
+                # removal in v0.27.0. Older runtimes fall back to the deprecated
+                # ``hermes_state.SessionDB`` door inside ``open_session_db``.
+                from session_db_adapter import open_session_db
 
-                db = SessionDB(db_path=Path(key))
+                db = open_session_db(Path(key))
                 self._db_by_path[key] = db
                 self._error = None
                 return db
@@ -269,6 +269,8 @@ class AgentPool:
                 runtime = _resolve_runtime(resolved_model, requested_provider or None)
                 agent_cfg = cfg.get("agent") or {}
                 prompt = str(agent_cfg.get("system_prompt", "") or "").strip() or None
+                session_db = self._db.get_for_profile(profile)
+                session_persistence = getattr(session_db, "native_persistence", None)
 
                 agent = AIAgent(
                     model=resolved_model,
@@ -287,7 +289,10 @@ class AgentPool:
                     enabled_toolsets=_load_enabled_toolsets(),
                     platform=_bridge_platform(),
                     session_id=session_id,
-                    session_db=self._db.get_for_profile(profile),
+                    session_db=session_db,
+                    # ``persistence=`` exists only on v0.23.3+ (the adapter exposes a handle there);
+                    # legacy runtimes reject the kwarg, so pass it conditionally.
+                    **({"persistence": session_persistence} if session_persistence is not None else {}),
                     ephemeral_system_prompt=prompt,
                     status_callback=self._status_callback(session_id),
                     thinking_callback=self._make_thinking_callback(session_id),
@@ -396,6 +401,11 @@ class AgentPool:
 
         agent = session.agent
         messages = result.get("messages")
+        # ``persistence=`` exists only on hermes-agent v0.23.3+ (title_generator gained the kwarg
+        # alongside persistence_assembly); legacy runtimes reject it, so pass it conditionally. On
+        # native runtimes the store handle gives maybe_auto_title the repository path directly
+        # instead of falling back to the deprecated compat-door method surface.
+        session_persistence = getattr(db, "native_persistence", None)
         try:
             maybe_auto_title(
                 db,
@@ -411,6 +421,7 @@ class AgentPool:
                     "api_mode": getattr(agent, "api_mode", None),
                 },
                 title_callback=title_callback,
+                **({"persistence": session_persistence} if session_persistence is not None else {}),
             )
         except Exception:
             pass

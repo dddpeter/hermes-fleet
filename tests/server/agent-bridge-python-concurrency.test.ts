@@ -1437,4 +1437,221 @@ assert pool.get_session_title("titled") == {"session_id": "titled", "title": "St
 assert pool.get_session_title("missing") == {"session_id": "missing", "title": ""}
 `)
   })
+
+  it('opens the native persistence store when persistence_assembly is importable', () => {
+    runPython(String.raw`
+${harness}
+
+# Hermetic probe: even if the ambient interpreter ships persistence_assembly
+# (e.g. a hermes venv on PATH), the probe under test must first see it absent.
+sys.modules["persistence_assembly"] = None
+
+import session_db_adapter
+from session_db_adapter import SessionDbAdapter, native_supported, open_session_db
+
+# The harness has no real persistence_assembly, so the probe must report legacy.
+assert native_supported() is False
+
+# Inject a fake persistence_assembly + persistence package tree and reset the cache.
+calls = {"opened": []}
+opened = []
+views = []
+
+def fake_open_persistence(scope, *, eager=False):
+    handle = types.SimpleNamespace(
+        read_only=False,
+        closed=False,
+        close=lambda: setattr(handle, "closed", True),
+        sessions=types.SimpleNamespace(
+            create=lambda new_session: f"sid:{new_session.session_id}",
+            get=lambda session_id: None,
+            set_title=lambda session_id, title: True,
+            get_title=lambda session_id: None,
+        ),
+        messages=types.SimpleNamespace(
+            append=lambda session_id, message, *, turn_lease_holder=None, turn_lease_ttl_seconds=300.0: 77,
+            read_transcript=lambda session_id, request: views.append(request.view) or [],
+        ),
+    )
+    opened.append(handle)
+    calls["opened"].append((str(getattr(scope, "home", "")), eager))
+    return handle
+
+fake_assembly = types.ModuleType("persistence_assembly")
+fake_assembly.open_persistence = fake_open_persistence
+fake_assembly.profile_scope = lambda profile=None, *, home=None: types.SimpleNamespace(home=home)
+sys.modules["persistence_assembly"] = fake_assembly
+
+# Fake persistence repository layers the adapter's methods import lazily.
+persistence_pkg = types.ModuleType("persistence")
+persistence_pkg.__path__ = []
+conversation_pkg = types.ModuleType("persistence.conversation")
+conversation_pkg.__path__ = []
+
+class FakeNewSession:
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+sessions_mod = types.ModuleType("persistence.conversation.sessions")
+sessions_mod.NewSession = FakeNewSession
+
+class FakeNewMessage:
+    def __init__(self):
+        self.live = None
+
+    @classmethod
+    def from_live(cls, message):
+        instance = cls()
+        instance.live = dict(message)
+        return instance
+
+messages_mod = types.ModuleType("persistence.conversation.messages")
+messages_mod.NewMessage = FakeNewMessage
+messages_mod.TranscriptRead = lambda **kwargs: types.SimpleNamespace(**kwargs)
+
+class FakeTranscriptView:
+    ALL = "all"
+    DISPLAY = "display"
+    ACTIVE = "active"
+
+messages_mod.TranscriptView = FakeTranscriptView
+
+sys.modules["persistence"] = persistence_pkg
+sys.modules["persistence.conversation"] = conversation_pkg
+sys.modules["persistence.conversation.sessions"] = sessions_mod
+sys.modules["persistence.conversation.messages"] = messages_mod
+conversation_pkg.sessions = sessions_mod
+conversation_pkg.messages = messages_mod
+persistence_pkg.conversation = conversation_pkg
+
+sys.modules["session_db_adapter"] = None  # force re-import below
+del sys.modules["session_db_adapter"]
+
+import importlib
+session_db_adapter = importlib.import_module("session_db_adapter")
+session_db_adapter._NATIVE_SUPPORTED = None
+
+assert session_db_adapter.native_supported() is True
+
+db_path = Path("/tmp/fake-profile/state.db")
+adapter = session_db_adapter.open_session_db(db_path)
+assert isinstance(adapter, session_db_adapter.SessionDbAdapter), type(adapter)
+assert adapter.db_path == db_path
+assert adapter.read_only is False
+handle = adapter.native_persistence
+assert handle in opened
+assert calls["opened"] == [("/tmp/fake-profile", True)], calls["opened"]
+
+# Method mapping goes through the store repositories.
+created = adapter.create_session("s1", "api_server")
+assert created == "sid:s1", created
+assert adapter.get_session("s1") is None
+assert adapter.set_session_title("s1", "T") is True
+assert adapter.get_session_title("s1") is None  # get_title returns None; no row fallback
+appended = adapter.append_message("s1", "user", "hello")
+assert appended == 77, appended
+assert adapter.get_messages("s1") == []
+assert adapter.get_messages("s1", include_compacted=True) == []
+assert adapter.get_messages("s1", include_inactive=True) == []
+assert views == ["active", "display", "all"], views
+
+# close() is idempotent.
+adapter.close()
+adapter.close()
+assert handle.closed is True
+`)
+  })
+
+  it('falls back to the legacy compat door when persistence_assembly is absent', () => {
+    runPython(String.raw`
+${harness}
+
+# Hermetic probe: block any ambient persistence_assembly so this assertion does
+# not depend on which interpreter runs the test suite.
+sys.modules["persistence_assembly"] = None
+
+from session_db_adapter import native_supported, open_session_db
+
+# No persistence_assembly on sys.path in this harness -> the probe must report
+# legacy and open_session_db must fall back to the compat door. Inject a fake
+# hermes_state so the fallback branch itself executes end to end.
+assert native_supported() is False
+
+opened_with = {}
+
+class FakeDoor:
+    def __init__(self, db_path=None):
+        opened_with["db_path"] = db_path
+
+        self.native_persistence = None
+
+hermes_state_fake = types.ModuleType("hermes_state")
+hermes_state_fake.SessionDB = FakeDoor
+sys.modules["hermes_state"] = hermes_state_fake
+try:
+    db = open_session_db(Path("/tmp/fake-profile/state.db"))
+    assert isinstance(db, FakeDoor), type(db)
+    assert str(opened_with["db_path"]) == "/tmp/fake-profile/state.db", opened_with
+finally:
+    sys.modules.pop("hermes_state", None)
+`)
+  })
+
+  it('wires native_persistence into AIAgent construction and fallback titles conditionally', { timeout: 20_000 }, () => {
+    runPython(String.raw`
+${harness}
+
+captured = {}
+
+class NativeDb(FakeDb):
+    native_persistence = object()
+
+class LegacyDb(FakeDb):
+    pass
+
+def fake_resolve_runtime(model, provider=None):
+    return {
+        "provider": provider or "openai",
+        "base_url": f"https://{provider or 'openai'}.example/v1",
+        "api_key": f"key:{model}",
+        "api_mode": "chat_completions",
+    }
+
+bridge._resolve_runtime = fake_resolve_runtime
+bridge._load_cfg = lambda: {"agent": {}}
+bridge._load_reasoning_config = lambda: None
+bridge._load_service_tier = lambda: None
+bridge._load_enabled_toolsets = lambda: None
+
+# The bridge imports "from run_agent import AIAgent" inside get_or_create; a real
+# run_agent on sys.path would drag the whole agent runtime in, so inject a recording
+# fake module instead.
+captured = {}
+
+class RecordingAgent:
+    def __init__(self, **kwargs):
+        captured["kwargs"] = kwargs
+
+run_agent_fake = types.ModuleType("run_agent")
+run_agent_fake.AIAgent = RecordingAgent
+sys.modules["run_agent"] = run_agent_fake
+
+try:
+    pool = bridge.AgentPool()
+    pool._db = FakeDbHolder(NativeDb())
+    pool.get_or_create("wired", None)
+    assert isinstance(captured["kwargs"]["session_db"], NativeDb), captured["kwargs"].keys()
+    assert captured["kwargs"]["persistence"] is not None, captured["kwargs"].keys()
+finally:
+    pass
+
+try:
+    pool = bridge.AgentPool()
+    pool._db = FakeDbHolder(LegacyDb())
+    pool.get_or_create("legacy", None)
+    assert "persistence" not in captured["kwargs"], captured["kwargs"].keys()
+finally:
+    sys.modules.pop("run_agent", None)
+`)
+  })
 })
