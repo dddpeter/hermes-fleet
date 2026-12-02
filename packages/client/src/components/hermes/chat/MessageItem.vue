@@ -938,6 +938,28 @@ onBeforeUnmount(() => {
           v-if="message.toolStatus === 'running'"
           class="tool-spinner"
         ></span>
+        <svg
+          v-else-if="message.toolStatus === 'done'"
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          class="tool-done-icon"
+        >
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+        <span
+          v-if="
+            (message.toolStatus === 'done' || message.toolStatus === 'error') &&
+            message.toolDuration
+          "
+          class="tool-duration"
+          >{{ formatDuration(message.toolDuration * 1000) }}</span
+        >
         <span v-if="message.toolStatus === 'error'" class="tool-error-badge">{{
           t("chat.error")
         }}</span>
@@ -1055,7 +1077,7 @@ onBeforeUnmount(() => {
             <div
               v-if="hasThinking"
               class="thinking-block"
-              :class="{ expanded: thinkingExpanded }"
+              :class="{ expanded: thinkingExpanded, streaming: thinkingStreamingNow }"
             >
               <div class="thinking-header" @click="toggleThinking">
                 <svg
@@ -1632,6 +1654,17 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
   }
 
+  &.streaming {
+    .thinking-icon {
+      animation: thinking-breathe 1.6s ease-in-out infinite;
+    }
+
+    .thinking-label {
+      color: $text-secondary;
+      animation: thinking-pulse 1.6s ease-in-out infinite;
+    }
+  }
+
   .thinking-meta {
     color: $text-muted;
     font-variant-numeric: tabular-nums;
@@ -1646,6 +1679,28 @@ onBeforeUnmount(() => {
     font-style: italic;
 
     :deep(p) { margin: 0.3em 0; }
+  }
+}
+
+@keyframes thinking-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.7;
+  }
+}
+
+@keyframes thinking-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
   }
 }
 
@@ -1734,10 +1789,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  color: $text-muted;
-  padding: 2px 4px;
-  border-radius: $radius-sm;
+  font-size: 12px;
+  color: $text-secondary;
+  padding: 7px 12px;
+  background-color: $msg-assistant-bg;
+  border: 1px solid $border-light;
+  border-radius: 10px;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -1746,7 +1803,7 @@ onBeforeUnmount(() => {
     cursor: pointer;
 
     &:hover {
-      background: rgba(0, 0, 0, 0.03);
+      border-color: rgba(var(--accent-primary-rgb), 0.3);
     }
   }
 
@@ -1787,6 +1844,18 @@ onBeforeUnmount(() => {
   border-top-color: transparent;
   border-radius: 50%;
   animation: spin 0.6s linear infinite;
+  flex-shrink: 0;
+}
+
+.tool-done-icon {
+  color: $success;
+  flex-shrink: 0;
+}
+
+.tool-duration {
+  color: $text-muted;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
