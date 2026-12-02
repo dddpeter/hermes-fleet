@@ -71,7 +71,8 @@ describe('KanbanTaskCard i18n', () => {
     expect(wrapper.text()).toContain('高')
     expect(wrapper.text()).toContain('2分钟前')
     expect(wrapper.text()).toContain('负责人')
-    expect(wrapper.classes()).toContain('status-todo')
+    // Status classes moved to the KanbanView column level (Pure Ink theme alignment).
+    expect(wrapper.classes()).not.toContain('status-todo')
     const avatar = wrapper.find('.assignee-profile-avatar-stub')
     expect(avatar.attributes('data-name')).toBe('alice')
     expect(avatar.attributes('data-avatar-type')).toBe('generated')

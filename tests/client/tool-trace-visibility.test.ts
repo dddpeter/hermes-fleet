@@ -25,7 +25,7 @@ const MessageItemStub = defineComponent({
     message: { type: Object, required: true },
     highlight: { type: Boolean, default: false },
   },
-  template: '<div class="stub-message" :data-role="message.role" :data-id="message.id">{{ message.toolName || message.content }}</div>',
+  template: `<div class="stub-message" :data-role="message.role" :data-id="message.id" :data-attached="(message.attachedTools || []).map(t => t.id).join(',')">{{ message.toolName || message.content }}</div>`,
 })
 
 function makeSession(messages: Message[]): Session {
@@ -71,11 +71,13 @@ describe('tool trace visibility', () => {
   it('shows named transcript and live tool traces by default while keeping unnamed internal tools hidden', () => {
     const wrapper = mountLiveList()
 
-    expect(wrapper.findAll('.stub-message').map(node => node.attributes('data-id'))).toEqual([
+    const rows = wrapper.findAll('.stub-message')
+    expect(rows.map(node => node.attributes('data-id'))).toEqual([
       'user-1',
-      'tool-named',
       'assistant-1',
     ])
+    // Named tool rows attach inside the assistant bubble (Feishu streaming-card order).
+    expect(rows.map(node => node.attributes('data-attached'))).toEqual(['', 'tool-named'])
     expect(wrapper.findAll('.tool-call-name').map(node => node.text())).toContain('read_file')
   })
 
@@ -87,11 +89,12 @@ describe('tool trace visibility', () => {
       },
     })
 
-    expect(wrapper.findAll('.stub-message').map(node => node.attributes('data-id'))).toEqual([
+    const rows = wrapper.findAll('.stub-message')
+    expect(rows.map(node => node.attributes('data-id'))).toEqual([
       'user-1',
-      'tool-named',
       'assistant-1',
     ])
+    expect(rows.map(node => node.attributes('data-attached'))).toEqual(['', 'tool-named'])
   })
 
   it('does not fall back to the live chat session while history session data is loading', () => {
@@ -116,6 +119,7 @@ describe('tool trace visibility', () => {
       'user-1',
       'assistant-1',
     ])
+    expect(liveWrapper.findAll('.stub-message').map(node => node.attributes('data-attached'))).toEqual(['', ''])
     expect(liveWrapper.findAll('.tool-call-name').map(node => node.text())).toContain('read_file')
 
     const historyWrapper = mount(HistoryMessageList, {
@@ -128,6 +132,7 @@ describe('tool trace visibility', () => {
       'user-1',
       'assistant-1',
     ])
+    expect(historyWrapper.findAll('.stub-message').map(node => node.attributes('data-attached'))).toEqual(['', ''])
   })
 
   it('does not treat tool traces before a slash command as current tool calls', () => {

@@ -151,9 +151,10 @@ describe('AppSidebar navigation', () => {
     expect(wrapper.findAll('.nav-group-label span').map(node => node.text())).toEqual([
       'sidebar.groupAgentShort',
       'sidebar.groupMonitoringShort',
-      'sidebar.groupToolsShort',
       'sidebar.groupSystemShort',
     ])
+    // Tools group (coding agents + device management) is hidden in the web environment.
+    expect(wrapper.text()).not.toContain('sidebar.groupToolsShort')
 
     const agentGroup = wrapper.findAll('.nav-group')[0]
     expect(agentGroup.find('.nav-group-items').attributes('style')).toBeUndefined()
