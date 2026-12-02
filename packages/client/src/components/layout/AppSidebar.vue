@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { NButton, NModal } from "naive-ui";
 import { useAppStore } from "@/stores/hermes/app";
@@ -16,7 +16,6 @@ import { getStoredUsername, isStoredSuperAdmin } from "@/api/client";
 
 const { t } = useI18n();
 const route = useRoute();
-const router = useRouter();
 const appStore = useAppStore();
 const selectedKey = computed(() => {
   return route.name as string;
@@ -28,10 +27,7 @@ const isDesktopShell = computed(() =>
 );
 const showChangelog = ref(false);
 const showVersionManagement = ref(false);
-
-function hasRoute(name: string): boolean {
-  return router.hasRoute(name);
-}
+// hasRoute()：编程工具菜单入口恢复时一并恢复（见模板内注释块）
 const { record: collapsedGroups, persist: persistCollapsedGroups } = usePersistentRecord('hermes.sidebar.collapsedGroups');
 
 type SidebarGroupKey = "Agent" | "Monitoring" | "Tools" | "System";
@@ -226,7 +222,8 @@ function openVersionManagement() {
       </div>
 
       <!-- Tools -->
-      <div class="nav-group">
+      <!-- Tools 分组：web 环境暂时隐藏（编程工具 + 设备管理），恢复时去掉 v-if="false" -->
+      <div v-if="false" class="nav-group">
         <div class="nav-group-label" @click="toggleGroup('tools')">
           <span>{{ groupLabel("Tools") }}</span>
           <svg class="nav-group-arrow" :class="{ collapsed: isGroupCollapsed('tools') }" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -234,14 +231,15 @@ function openVersionManagement() {
           </svg>
         </div>
         <div v-show="!isGroupCollapsed('tools')" class="nav-group-items">
-          <RouteLinkItem v-if="hasRoute('hermes.codingAgents')" class="nav-item" :to="{ name: 'hermes.codingAgents' }" :active="selectedKey === 'hermes.codingAgents'">
+          <!-- 编程工具：web 环境暂时用不到，菜单入口先移除；路由保留，恢复时解开此块即可 -->
+          <!-- <RouteLinkItem v-if="hasRoute('hermes.codingAgents')" class="nav-item" :to="{ name: 'hermes.codingAgents' }" :active="selectedKey === 'hermes.codingAgents'">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="16 18 22 12 16 6" />
               <polyline points="8 6 2 12 8 18" />
               <line x1="12" y1="20" x2="14" y2="4" />
             </svg>
             <span>{{ t("sidebar.codingAgents") }}</span>
-          </RouteLinkItem>
+          </RouteLinkItem> -->
           <RouteLinkItem v-if="isSuperAdmin" class="nav-item" :to="{ name: 'hermes.devices' }" :active="selectedKey === 'hermes.devices'">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="12" rx="2" />
