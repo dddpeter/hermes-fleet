@@ -21,6 +21,7 @@ import { NButton, NInput } from "naive-ui";
 import VirtualMessageList from "./VirtualMessageList.vue";
 import MessageItem from "./MessageItem.vue";
 import { LIVE_CHAT_MAX_LOADED_MESSAGES, useChatStore, type Message } from "@/stores/hermes/chat";
+import { attachToolRowsToAssistant } from "@/utils/chatMessageGrouping";
 import thinkingImage from "@/assets/thinking.gif";
 import { useToolTraceVisibility } from "@/composables/useToolTraceVisibility";
 
@@ -151,7 +152,7 @@ const displayMessagesWithForkDivider = computed<Message[]>(() => {
   const messages = displayMessages.value;
   const lineage = forkLineage.value;
   const session = chatStore.activeSession;
-  if (!lineage || !session?.forkPointMessageId) return messages;
+  if (!lineage || !session?.forkPointMessageId) return attachToolRowsToAssistant(messages);
 
   const forkPoint = String(session.forkPointMessageId);
   const index = messages.findIndex((message) => String(message.id) === forkPoint);
@@ -164,11 +165,11 @@ const displayMessagesWithForkDivider = computed<Message[]>(() => {
     timestamp: session.updatedAt || Date.now(),
     systemType: "fork-divider",
   };
-  return [
+  return attachToolRowsToAssistant([
     ...messages.slice(0, index + 1),
     divider,
     ...messages.slice(index + 1),
-  ];
+  ]);
 });
 
 const canForkActiveSession = computed(() => {

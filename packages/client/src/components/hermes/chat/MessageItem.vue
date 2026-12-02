@@ -6,34 +6,21 @@ import { NButton, NDrawer, NDrawerContent, NSpin, useMessage } from "naive-ui";
 import { downloadFile, getDownloadUrl } from "@/api/hermes/download";
 import { copyToClipboard } from "@/utils/clipboard";
 import MarkdownRenderer from "./MarkdownRenderer.vue";
+import ToolLine from "./ToolLine.vue";
 import { parseThinking, countThinkingChars } from "@/utils/thinking-parser";
+import { renderToolPayload } from "@/utils/toolPayload";
 import { useChatStore } from "@/stores/hermes/chat";
 import { useFilesStore } from "@/stores/hermes/files";
 import { useProfilesStore } from "@/stores/hermes/profiles";
 import { useSettingsStore } from "@/stores/hermes/settings";
 import ProfileAvatar from "@/components/hermes/profiles/ProfileAvatar.vue";
-import {
-  copyTextToClipboard,
-  extractUnifiedDiffPayload,
-  handleCodeBlockCopyClick,
-  inferStructuredLanguage,
-  renderHighlightedCodeBlock,
-} from "./highlight";
 import { useGlobalSpeech } from "@/composables/useSpeech";
 import { useVoiceSettings } from "@/composables/useVoiceSettings";
 import { speedToEdgeRate, hzToEdgePitch } from "@/utils/ttsHelpers";
-import { formatChatTimestamp } from "@/utils/chat-timestamp";
+import { formatChatTimestamp, formatDuration } from "@/utils/chat-timestamp";
 import type { WorkspaceRunChangeFileSummary } from "@/api/hermes/sessions";
 
 const FileEditor = defineAsyncComponent(() => import("@/components/hermes/files/FileEditor.vue"));
-
-const TOOL_PAYLOAD_DISPLAY_LIMIT = 1000;
-const JSON_STRING_DISPLAY_LIMIT = 200;
-const JSON_MAX_DEPTH = 6;
-const JSON_MAX_NODES = 1000;
-const JSON_MAX_KEYS_PER_OBJECT = 50;
-const JSON_MAX_ITEMS_PER_ARRAY = 50;
-const JSON_TRUNCATED_KEY = "__truncated__";
 
 const props = defineProps<{ message: Message; highlight?: boolean; headingIdPrefix?: string; showForkAction?: boolean }>();
 const { t } = useI18n();
@@ -182,7 +169,6 @@ function getContentFileUrl(file: DisplayContentFile): string {
   return file.path ? getDownloadUrl(file.path, file.name) : ''
 }
 
-const toolExpanded = ref(false);
 const previewUrl = ref<string | null>(null);
 const selectedToolChangeFileId = ref<number | null>(null);
 const selectedToolChangePatch = ref("");
@@ -302,14 +288,6 @@ const thinkingDurationMs = computed<number | null>(() => {
   return Math.max(0, end - startedAt);
 });
 
-function formatDuration(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return r === 0 ? `${m}m` : `${m}m ${r}s`;
-}
-
 const timeStr = computed(() => formatChatTimestamp(props.message.timestamp));
 
 function isImage(type: string): boolean {
@@ -373,212 +351,12 @@ function handleAttachmentDownload(att: { name: string; url: string; type: string
   }
 }
 
-type ToolPayload = {
-  full: string;
-  display: string;
-  language?: string;
-};
-
-function truncateLongString(value: string, marker: string): string {
-  return value.length > JSON_STRING_DISPLAY_LIMIT
-    ? value.slice(0, JSON_STRING_DISPLAY_LIMIT) + "\n" + marker
-    : value;
-}
-
-function truncateJsonValue(value: unknown, marker: string): unknown {
-  let nodeCount = 0;
-  const seen = new WeakSet<object>();
-
-  function stringifyLength(candidate: unknown): number {
-    return JSON.stringify(candidate, null, 2).length;
-  }
-
-  function visit(current: unknown, depth: number): unknown {
-    nodeCount += 1;
-    if (nodeCount > JSON_MAX_NODES) {
-      return marker;
-    }
-
-    if (typeof current === "string") return truncateLongString(current, marker);
-    if (current === null || typeof current !== "object") return current;
-
-    if (seen.has(current)) return `[Circular ${marker}]`;
-    if (depth >= JSON_MAX_DEPTH) {
-      return Array.isArray(current) ? `[Array ${marker}]` : `[Object ${marker}]`;
-    }
-
-    seen.add(current);
-
-    if (Array.isArray(current)) {
-      const result: unknown[] = [];
-      const maxItems = Math.min(current.length, JSON_MAX_ITEMS_PER_ARRAY);
-      for (let i = 0; i < maxItems; i += 1) {
-        const remaining = current.length - i;
-        result.push(visit(current[i], depth + 1));
-        if (stringifyLength(result) > TOOL_PAYLOAD_DISPLAY_LIMIT) {
-          result.pop();
-          result.push(`${marker}: ${remaining} more items`);
-          seen.delete(current);
-          return result;
-        }
-      }
-      if (current.length > maxItems) {
-        result.push(`${marker}: ${current.length - maxItems} more items`);
-      }
-      seen.delete(current);
-      return result;
-    }
-
-    const entries = Object.entries(current as Record<string, unknown>);
-    const result: Record<string, unknown> = {};
-    const maxKeys = Math.min(entries.length, JSON_MAX_KEYS_PER_OBJECT);
-    for (let i = 0; i < maxKeys; i += 1) {
-      const [key, val] = entries[i];
-      const remaining = entries.length - i;
-      result[key] = visit(val, depth + 1);
-      if (stringifyLength(result) > TOOL_PAYLOAD_DISPLAY_LIMIT) {
-        delete result[key];
-        result[JSON_TRUNCATED_KEY] = `${marker}: ${remaining} more keys`;
-        seen.delete(current);
-        return result;
-      }
-    }
-    if (entries.length > maxKeys) {
-      result[JSON_TRUNCATED_KEY] = `${marker}: ${entries.length - maxKeys} more keys`;
-    }
-    seen.delete(current);
-    return result;
-  }
-
-  const truncated = visit(value, 0);
-  if (stringifyLength(truncated) <= TOOL_PAYLOAD_DISPLAY_LIMIT) return truncated;
-  return { [JSON_TRUNCATED_KEY]: marker };
-}
-
-function normalizeToolPayload(raw: unknown): string {
-  if (raw === null || raw === undefined || raw === "") return "";
-  if (typeof raw === "string") return raw;
-  try {
-    const serialized = JSON.stringify(raw);
-    if (serialized !== undefined) return serialized;
-  } catch {
-    // Fall through to String(raw) for non-serializable runtime payloads.
-  }
-  return String(raw);
-}
-
-function formatToolPayload(raw?: unknown, extractDiff = false): ToolPayload {
-  const text = normalizeToolPayload(raw);
-  if (!text) {
-    return { full: "", display: "" };
-  }
-
-  const shouldParseJson = typeof raw !== "string" || /^[\[{]/.test(text.trim());
-  if (shouldParseJson) {
-    try {
-      const parsed = JSON.parse(text);
-      const full = JSON.stringify(parsed, null, 2);
-      const extractedDiff = extractDiff ? extractUnifiedDiffPayload(parsed) : null;
-      if (extractedDiff) {
-        return {
-          full,
-          display: extractedDiff,
-          language: "diff",
-        };
-      }
-      const display = full.length > TOOL_PAYLOAD_DISPLAY_LIMIT
-        ? JSON.stringify(truncateJsonValue(parsed, t("chat.truncated")), null, 2)
-        : full;
-      return {
-        full,
-        display,
-        language: "json",
-      };
-    } catch {
-      // Fall through to text rendering for non-JSON strings.
-    }
-  }
-
-  const language = inferStructuredLanguage(text);
-  return {
-    full: text,
-    display:
-      language === "diff" || text.length <= TOOL_PAYLOAD_DISPLAY_LIMIT
-        ? text
-        : text.slice(0, TOOL_PAYLOAD_DISPLAY_LIMIT) + "\n" + t("chat.truncated"),
-    language,
-  };
-}
-
-function renderToolPayload(content: string, language?: string, options: { showCopyButton?: boolean } = {}): string {
-  return renderHighlightedCodeBlock(content, language, t("common.copy"), {
-    maxHighlightLength: TOOL_PAYLOAD_DISPLAY_LIMIT,
-    formatDiffFoldLabel: (hiddenCount) => t("chat.unchangedLines", { count: hiddenCount }),
-    showCopyButton: options.showCopyButton,
-  });
-}
-
-async function handleToolDetailClick(event: MouseEvent): Promise<void> {
-  const target = event.target;
-  if (!(target instanceof HTMLElement)) return;
-
-  const button = target.closest<HTMLElement>("[data-copy-code=\"true\"]");
-  if (!button) return;
-
-  event.preventDefault();
-
-  const source = button.closest<HTMLElement>("[data-copy-source]")?.dataset.copySource;
-  if (source === "tool-args" && fullToolArgs.value) {
-    const ok = await copyTextToClipboard(fullToolArgs.value);
-    if (ok) toast.success(t("common.copied"));
-    else toast.error(t("chat.copyFailed"));
-    return;
-  }
-  if (source === "tool-result" && fullToolResult.value) {
-    const ok = await copyTextToClipboard(fullToolResult.value);
-    if (ok) toast.success(t("common.copied"));
-    else toast.error(t("chat.copyFailed"));
-    return;
-  }
-
-  const copyResult = await handleCodeBlockCopyClick(event);
-  if (copyResult) toast.success(t("common.copied"));
-  else if (copyResult === false) toast.error(t("chat.copyFailed"));
-}
-
 const hasAttachments = computed(
   () => (props.message.attachments?.length ?? 0) > 0,
 );
 
-const toolArgsPayload = computed(() => formatToolPayload(props.message.toolArgs));
-const toolResultPayload = computed(() => formatToolPayload(props.message.toolResult, true));
 const toolChange = computed(() => props.message.toolChange || null);
 const hasToolChange = computed(() => (toolChange.value?.files?.length || 0) > 0);
-
-const hasToolDetails = computed(
-  () => !!(toolArgsPayload.value.full || toolResultPayload.value.full || hasToolChange.value),
-);
-
-const fullToolArgs = computed(() => toolArgsPayload.value.full);
-const formattedToolArgs = computed(() => toolArgsPayload.value.display);
-const fullToolResult = computed(() => toolResultPayload.value.full);
-const formattedToolResult = computed(() => toolResultPayload.value.display);
-
-const renderedToolArgs = computed(() => {
-  if (!formattedToolArgs.value) return "";
-  return renderToolPayload(
-    formattedToolArgs.value,
-    toolArgsPayload.value.language,
-  );
-});
-
-const renderedToolResult = computed(() => {
-  if (!formattedToolResult.value) return "";
-  return renderToolPayload(
-    formattedToolResult.value,
-    toolResultPayload.value.language,
-  );
-});
 
 const renderedToolChangePatch = computed(() => {
   if (!selectedToolChangePatch.value) return "";
@@ -895,79 +673,10 @@ onBeforeUnmount(() => {
     :id="`message-${message.id}`"
   >
     <template v-if="message.role === 'tool'">
-      <div
-        v-if="!hasToolChange"
-        class="tool-line"
-        :class="{ expandable: hasToolDetails }"
-        @click="hasToolDetails && (toolExpanded = !toolExpanded)"
-      >
-        <svg
-          v-if="hasToolDetails"
-          width="10"
-          height="10"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          class="tool-chevron"
-          :class="{ rotated: toolExpanded }"
-        >
-          <polyline points="9 18 15 12 9 6" />
-        </svg>
-        <svg
-          v-else
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          class="tool-icon"
-        >
-          <path
-            d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"
-          />
-        </svg>
-        <span class="tool-name">{{ message.toolName }}</span>
-        <span
-          v-if="message.toolPreview && !toolExpanded"
-          class="tool-preview"
-          >{{ message.toolPreview }}</span
-        >
-        <span
-          v-if="message.toolStatus === 'running'"
-          class="tool-spinner"
-        ></span>
-        <svg
-          v-else-if="message.toolStatus === 'done'"
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          class="tool-done-icon"
-        >
-          <polyline points="20 6 9 17 4 12" />
-        </svg>
-        <span
-          v-if="
-            (message.toolStatus === 'done' || message.toolStatus === 'error') &&
-            message.toolDuration
-          "
-          class="tool-duration"
-          >{{ formatDuration(message.toolDuration * 1000) }}</span
-        >
-        <span v-if="message.toolStatus === 'error'" class="tool-error-badge">{{
-          t("chat.error")
-        }}</span>
-      </div>
+      <ToolLine v-if="!hasToolChange" :message="message" class="tool-row" />
       <div
         v-if="hasToolChange"
         class="tool-detail-section tool-change-standalone"
-        @click="handleToolDetailClick"
       >
         <div class="tool-change-card">
           <div class="tool-change-card-header">
@@ -1000,16 +709,6 @@ onBeforeUnmount(() => {
               <span class="deletions">-{{ file.deletions }}</span>
             </span>
           </button>
-        </div>
-      </div>
-      <div v-else-if="toolExpanded && hasToolDetails" class="tool-details" @click="handleToolDetailClick">
-        <div v-if="formattedToolArgs" class="tool-detail-section" data-copy-source="tool-args">
-          <div class="tool-detail-label">{{ t("chat.arguments") }}</div>
-          <div class="tool-detail-code-block" v-html="renderedToolArgs"></div>
-        </div>
-        <div v-if="formattedToolResult" class="tool-detail-section" data-copy-source="tool-result">
-          <div class="tool-detail-label">{{ t("chat.result") }}</div>
-          <div class="tool-detail-code-block" v-html="renderedToolResult"></div>
         </div>
       </div>
     </template>
@@ -1110,6 +809,13 @@ onBeforeUnmount(() => {
               <div v-if="thinkingExpanded" class="thinking-body">
                 <MarkdownRenderer :content="thinkingFullText" />
               </div>
+            </div>
+            <div v-if="message.attachedTools?.length" class="bubble-tools">
+              <ToolLine
+                v-for="tool in message.attachedTools"
+                :key="tool.id"
+                :message="tool"
+              />
             </div>
             <MarkdownRenderer
               v-if="parsedThinking.body && message.role === 'assistant'"
@@ -1785,114 +1491,21 @@ onBeforeUnmount(() => {
   }
 }
 
-.tool-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: $text-secondary;
-  padding: 7px 12px;
-  background-color: $msg-assistant-bg;
-  border: 1px solid $border-light;
-  border-radius: 10px;
-  min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-
-  &.expandable {
-    cursor: pointer;
-
-    &:hover {
-      border-color: rgba(var(--accent-primary-rgb), 0.3);
-    }
-  }
-
-  .tool-name {
-    font-family: $font-code;
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .tool-preview {
-    display: block;
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: min(400px, 100%);
-  }
-
-}
-
-.tool-chevron {
-  flex-shrink: 0;
-  transition: transform 0.15s ease;
-
-  &.rotated {
-    transform: rotate(90deg);
-  }
-}
-
-.tool-spinner {
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid $text-muted;
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: spin 0.6s linear infinite;
-  flex-shrink: 0;
-}
-
-.tool-done-icon {
-  color: $success;
-  flex-shrink: 0;
-}
-
-.tool-duration {
-  color: $text-muted;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.tool-error-badge {
-  font-size: 9px;
-  color: $error;
-  background: rgba(var(--error-rgb), 0.08);
-  padding: 0 4px;
-  border-radius: 3px;
-  line-height: 14px;
-  margin-left: 4px;
-}
-
-.tool-details {
-  margin-left: 16px;
-  margin-top: 2px;
-  border-left: 2px solid $border-light;
-  padding-left: 10px;
-}
-
-.tool-detail-section {
+.tool-row {
   margin-bottom: 6px;
+}
+
+.bubble-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
 .tool-change-standalone {
   max-width: 100%;
   min-width: min(760px, calc(100vw - 40px));
   width: min(900px, calc(100vw - 40px));
-}
-
-.tool-detail-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: $text-muted;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-  margin-bottom: 2px;
 }
 
 .tool-detail-code-block {

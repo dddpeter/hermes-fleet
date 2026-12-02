@@ -78,6 +78,8 @@ export interface Message {
   // 不含 <think> 包裹标签；内容自身可以为多段纯文本。
   reasoning?: string
   queued?: boolean
+  // 吸附到本条 assistant 气泡内渲染的普通工具行（见 chatMessageGrouping.ts）
+  attachedTools?: Message[]
   systemType?: 'command' | 'error' | 'fork-divider'
   commandAction?: string
   commandData?: Record<string, unknown>

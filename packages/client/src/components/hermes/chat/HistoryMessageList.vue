@@ -16,6 +16,7 @@ import VirtualMessageList from "./VirtualMessageList.vue";
 import MessageItem from "./MessageItem.vue";
 import { useChatStore } from "@/stores/hermes/chat";
 import { useToolTraceVisibility } from "@/composables/useToolTraceVisibility";
+import { attachToolRowsToAssistant } from "@/utils/chatMessageGrouping";
 import type { Session } from "@/stores/hermes/chat";
 
 const props = defineProps<{
@@ -33,13 +34,15 @@ const activeSession = computed(() => props.session || null);
 const listInstanceKey = computed(() => activeSession.value?.id ? `history-${activeSession.value.id}` : "history-empty");
 
 const displayMessages = computed(() =>
-  (activeSession.value?.messages || []).filter((m) => {
-    // Tool messages without a name are internal use only and remain hidden.
-    if (m.role === 'tool') return toolTraceVisible.value && !!m.toolName
-    // Filter out messages with empty content.
-    if (!m.content?.trim()) return false
-    return true
-  }),
+  attachToolRowsToAssistant(
+    (activeSession.value?.messages || []).filter((m) => {
+      // Tool messages without a name are internal use only and remain hidden.
+      if (m.role === 'tool') return toolTraceVisible.value && !!m.toolName
+      // Filter out messages with empty content.
+      if (!m.content?.trim()) return false
+      return true
+    }),
+  ),
 );
 
 function isNearBottom(threshold = 200): boolean {

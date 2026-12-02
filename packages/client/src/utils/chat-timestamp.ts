@@ -25,3 +25,11 @@ export function formatChatTimestamp(
 
   return date.toLocaleString(locale, dateOptions)
 }
+
+export function formatDuration(ms: number): string {
+  const s = Math.floor(ms / 1000)
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return r === 0 ? `${m}m` : `${m}m ${r}s`
+}
