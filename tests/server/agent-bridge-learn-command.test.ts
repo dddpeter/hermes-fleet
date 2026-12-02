@@ -102,6 +102,9 @@ agent_pkg = types.ModuleType("agent")
 agent_pkg.__path__ = []
 sys.modules["agent"] = agent_pkg
 sys.modules.pop("agent.learn_prompt", None)
+# An editable hermes-agent install resolves agent.* through a meta-path finder
+# that ignores the parent stub above; None in sys.modules hard-blocks the import.
+sys.modules["agent.learn_prompt"] = None
 
 pool = bridge_pool.AgentPool()
 print(json.dumps(pool.dispatch_command("session-1", "/learn from docs", "default")))

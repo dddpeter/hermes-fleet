@@ -141,6 +141,17 @@ approval.load_permanent_allowlist = load_permanent_allowlist
 approval.check_execute_code_guard = check_execute_code_guard
 sys.modules["tools.approval"] = approval
 
+# The bridge prefers tools.approval_context (import_attr). On interpreters that
+# can import the real agent runtime (e.g. a hermes venv python3 on PATH) the
+# ambient tools.approval_context would win and its contextvar would diverge from
+# the fake approval contextvar above, breaking per-session routing assertions.
+# Register a fake approval_context that forwards onto the same fake state.
+approval_context = types.ModuleType("tools.approval_context")
+approval_context.set_current_session_key = set_current_session_key
+approval_context.reset_current_session_key = reset_current_session_key
+approval_context.get_current_session_key = get_current_session_key
+sys.modules["tools.approval_context"] = approval_context
+
 path = Path("packages/server/src/services/hermes/agent-bridge/python/hermes_bridge.py")
 spec = importlib.util.spec_from_file_location("hermes_bridge", path)
 bridge = importlib.util.module_from_spec(spec)
@@ -1622,6 +1633,17 @@ bridge._load_cfg = lambda: {"agent": {}}
 bridge._load_reasoning_config = lambda: None
 bridge._load_service_tier = lambda: None
 bridge._load_enabled_toolsets = lambda: None
+# Keep get_or_create fully hermetic: on interpreters that can import the real
+# runtime (e.g. a hermes venv python3 on PATH), the unstubbed helpers insert the
+# agent root into sys.path and import the real config / MCP-discovery stack,
+# which turns this test into a minutes-long runtime bootstrap. All of these names
+# are in _POOL_PATCH_NAMES, so _sync_pool_patches() propagates them into bridge_pool.
+bridge._ensure_agent_imports = lambda: None
+bridge._suppress_bridge_platform_hint = lambda: None
+bridge._refresh_worker_profile_env = lambda: None
+bridge._refresh_approval_allowlist = lambda: None
+bridge._discover_bridge_mcp_tools = lambda: []
+bridge._resolve_model = lambda cfg: "wired-model"
 
 # The bridge imports "from run_agent import AIAgent" inside get_or_create; a real
 # run_agent on sys.path would drag the whole agent runtime in, so inject a recording

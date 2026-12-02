@@ -122,6 +122,13 @@ make_module("tools.approval",
     reset_current_session_key=old_reset_session_key,
 )
 
+# The ambient interpreter may carry an editable hermes-agent install whose
+# meta-path finder resolves tools.* straight from the source tree, bypassing
+# the parent-package stub. Force the "new" locations to genuinely ImportError
+# so this test exercises the old-location fallback path.
+for _missing in ("tools.mcp_tool_loop", "tools.mcp_tool_discovery", "tools.approval_context"):
+    sys.modules[_missing] = None
+
 assert import_attr("tools.mcp_tool_loop", "_run_on_mcp_loop", "tools.mcp_tool") is old_run_on_mcp_loop
 assert import_attr("tools.mcp_tool_discovery", "discover_mcp_tools", "tools.mcp_tool") is old_discover
 assert import_attr("tools.mcp_tool_discovery", "register_mcp_servers", "tools.mcp_tool") is old_register

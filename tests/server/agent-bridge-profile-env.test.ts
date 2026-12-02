@@ -473,6 +473,10 @@ def discover_mcp_tools():
     return ["mcp_anysearch_search"]
 mcp_tool.discover_mcp_tools = discover_mcp_tools
 sys.modules["tools.mcp_tool"] = mcp_tool
+# An editable hermes-agent install resolves tools.* through a meta-path finder
+# that ignores the parent-package stub; None in sys.modules forces the
+# new-location import to genuinely fail so the fallback below runs.
+sys.modules["tools.mcp_tool_discovery"] = None
 
 run_agent = types.ModuleType("run_agent")
 class FakeAgent:
