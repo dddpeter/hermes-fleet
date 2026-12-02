@@ -151,6 +151,8 @@ async function handleDetailClick(event: MouseEvent): Promise<void> {
 </template>
 
 <style scoped lang="scss">
+@use "@/styles/variables" as *;
+
 .tool-line {
   display: flex;
   align-items: center;
