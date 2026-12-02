@@ -72,7 +72,10 @@ describe('profile delete managed gateway lifecycle', () => {
 
       expect(fakeChildren).toHaveLength(1)
     } finally {
-      await rm(home, { recursive: true, force: true })
+      // Fake timers freeze the setTimeout retries inside fs.rm, so restore real
+      // timers first; the retry also papers over FUSE/NTFS `.fuse_hidden*` lag.
+      vi.useRealTimers()
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 })

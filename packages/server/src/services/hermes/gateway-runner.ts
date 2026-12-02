@@ -426,16 +426,19 @@ function startGatewayRunManagedInternal(
     )
 
     child.on('exit', (code, signal) => {
+      // Release the inherited log fd for THIS child's exit even when the
+      // current-slot no longer matches: a retire (prepareGatewayForProfileDelete)
+      // clears state.current before the exit event lands, and skipping the close
+      // here leaked the fd — on FUSE/NTFS mounts the open handle keeps the log
+      // file as a `.fuse_hidden*` entry inside the log dir until process exit.
+      if (logHandle) {
+        try { closeSync(logHandle.fd) } catch { /* already closed */ }
+      }
       // Only act if this is still the active child for the profile. A new
       // start for the same profile replaces `state.current` and we don't
       // want the old child's exit to trigger anything.
       if (state.current?.pid !== pid) return
       state.current = null
-      // Release the inherited log fd now that this child is gone; the file
-      // itself persists for later inspection.
-      if (logHandle) {
-        try { closeSync(logHandle.fd) } catch { /* already closed */ }
-      }
       if (Date.now() - entry.startedAt >= RESPAWN_STABLE_RUN_MS) {
         state.respawnAttempts = 0
       }
